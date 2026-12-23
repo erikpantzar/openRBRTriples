@@ -5,6 +5,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y glslang-tools
       - run: pip install ziglang==0.16.0
       - run: python -m ziglang build --release=fast --prefix out
       - uses: actions/upload-artifact@v4

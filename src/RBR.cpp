@@ -323,7 +323,8 @@ namespace rbr {
     // Makes the FoV shown in the camera editor match the eye distance. Takes effect when the car is loaded again.
     static void match_saved_camera_fov()
     {
-        if (!g::car_id_ptr || !get_editable_camera_fov_ptr(g::current_camera_id)) {
+        // The FoV of cars that use the default eye distance is left as it is
+        if (!g::cfg.car_eye_distance || !g::car_id_ptr || !get_editable_camera_fov_ptr(g::current_camera_id)) {
             return;
         }
 

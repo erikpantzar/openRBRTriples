@@ -126,7 +126,7 @@ namespace ui {
                     case 6:
                         if (rbr::current_camera_has_car_settings()) {
                             // Start from the default if the car does not have its own value yet
-                            g::cfg.car_eye_distance = std::max(1.0, g::cfg.car_eye_distance.value_or(g::cfg.screen_setup.eye_distance) + (forward ? 1.0 : -1.0));
+                            rbr::set_current_car_eye_distance(std::max(1.0, rbr::current_eye_distance() + (forward ? 1.0 : -1.0)));
                             car_eye_distance_changed = true;
                         }
                         break;
@@ -161,7 +161,7 @@ namespace ui {
             }
 
             if (ImGui::IsKeyPressed(ImGuiKey_Enter) && selected_row == 6 && g::cfg.car_eye_distance) {
-                g::cfg.car_eye_distance = std::nullopt;
+                rbr::set_current_car_eye_distance(std::nullopt);
                 car_eye_distance_changed = true;
             }
 
@@ -228,8 +228,8 @@ namespace ui {
         {
             const ImGuiSelectableFlags flags = rbr::current_camera_has_car_settings() ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled;
             const auto text = g::cfg.car_eye_distance
-                ? std::format("Eye distance (car and camera specific) {:.0f} mm, Enter to reset", *g::cfg.car_eye_distance)
-                : std::string("Eye distance (car and camera specific) default");
+                ? std::format("Eye distance (car and camera specific) {:.0f} mm = camera FoV {:.1f}, Enter to reset", rbr::current_eye_distance(), rbr::current_eye_distance_as_game_fov())
+                : std::format("Eye distance (car and camera specific) default, now {:.0f} mm = camera FoV {:.1f}", rbr::current_eye_distance(), rbr::current_eye_distance_as_game_fov());
             ImGui::Selectable(text.c_str(), selected_row == row_count++, flags);
         }
         ImGui::Selectable(std::format("Eye distance (default for all cars) {:.0f} mm", g::cfg.screen_setup.eye_distance).c_str(), selected_row == row_count++);

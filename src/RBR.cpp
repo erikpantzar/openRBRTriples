@@ -251,6 +251,116 @@ namespace rbr {
         g::projection_matrix[rt] = glm::frustumLH_ZO(l, r, b, t, znear, 10000.0f);
     }
 
+    // The FoV of the bumper, bonnet and internal cameras can be edited in the camera editor of Pacenote.
+    // Pacenote writes its value into the game when a camera is activated or edited. The value the camera had when
+    // the stage started is stored here: while it is unchanged the saved eye distance is used, and when it
+    // changes, the eye distance follows the FoV.
+    static std::unordered_map<uint32_t, float> camera_fov_baseline;
+    static constexpr float CAMERA_FOV_TOLERANCE = 0.02f;
+    static constexpr double CAMERA_FOV_FILE_TOLERANCE = 0.05;
+
+    static const float* get_editable_camera_fov_ptr(uint32_t camera_id)
+    {
+        switch (camera_id) {
+            case 3: return reinterpret_cast<const float*>(get_camera_info_ptr() + 0x348);
+            case 4: return reinterpret_cast<const float*>(get_camera_info_ptr() + 0x380);
+            case 5: return reinterpret_cast<const float*>(get_camera_info_ptr() + 0x3b8);
+            default: return nullptr;
+        }
+    }
+
+    static double primary_aspect()
+    {
+        const auto& primary = *g::cfg.cameras[Primary];
+        return static_cast<double>(primary.w()) / primary.h();
+    }
+
+    static std::optional<float> edited_camera_fov()
+    {
+        if (!g::camera_type_ptr || *g::camera_type_ptr != g::current_camera_id) {
+            return std::nullopt;
+        }
+
+        const auto* fov = get_editable_camera_fov_ptr(g::current_camera_id);
+        const auto baseline = camera_fov_baseline.find(g::current_camera_id);
+        if (!fov || baseline == camera_fov_baseline.end() || !(*fov >= 1.0f && *fov < 180.0f)) {
+            return std::nullopt;
+        }
+
+        if (std::abs(*fov - baseline->second) < CAMERA_FOV_TOLERANCE) {
+            return std::nullopt;
+        }
+        return *fov;
+    }
+
+    // Eye distance of the current car and camera, including FoV changes that are not saved yet
+    static std::optional<double> effective_car_eye_distance()
+    {
+        if (const auto fov = edited_camera_fov()) {
+            return ScreenSetup::eye_distance_from_game_fov(g::cfg.screen_setup.monitor_width, primary_aspect(), *fov);
+        }
+        return g::cfg.car_eye_distance;
+    }
+
+    double current_eye_distance()
+    {
+        return effective_car_eye_distance().value_or(g::cfg.screen_setup.eye_distance);
+    }
+
+    double current_eye_distance_as_game_fov()
+    {
+        return ScreenSetup::game_fov_from_eye_distance(g::cfg.screen_setup.monitor_width, primary_aspect(), current_eye_distance());
+    }
+
+    void set_current_car_eye_distance(std::optional<double> eye_distance)
+    {
+        g::cfg.car_eye_distance = eye_distance;
+        if (const auto* fov = get_editable_camera_fov_ptr(g::current_camera_id)) {
+            camera_fov_baseline[g::current_camera_id] = *fov;
+        }
+    }
+
+    // Makes the FoV shown in the camera editor match the eye distance. Takes effect when the car is loaded again.
+    static void match_saved_camera_fov()
+    {
+        // The FoV of cars that use the default eye distance is left as it is
+        if (!g::cfg.car_eye_distance || !g::car_id_ptr || !get_editable_camera_fov_ptr(g::current_camera_id)) {
+            return;
+        }
+
+        const auto saved = Config::load_camera_fov(*g::car_id_ptr, g::current_camera_id);
+        const auto fov = current_eye_distance_as_game_fov();
+        if (saved && std::abs(*saved - fov) > CAMERA_FOV_FILE_TOLERANCE) {
+            Config::save_camera_fov(*g::car_id_ptr, g::current_camera_id, fov);
+        }
+    }
+
+    // When an edited FoV is saved in the camera editor, save the matching eye distance as well
+    static void store_edited_camera_fov()
+    {
+        const auto fov = edited_camera_fov();
+        if (!fov || !g::car_id_ptr) {
+            return;
+        }
+
+        static ULONGLONG last_check;
+        const auto now = GetTickCount64();
+        if (now - last_check < 500) {
+            return;
+        }
+        last_check = now;
+
+        const auto saved = Config::load_camera_fov(*g::car_id_ptr, g::current_camera_id);
+        if (!saved || std::abs(*saved - *fov) > CAMERA_FOV_FILE_TOLERANCE) {
+            return;
+        }
+
+        const auto eye_distance = effective_car_eye_distance();
+        if (Config::update_car_eye_distance(*g::car_id_ptr, g::current_camera_id, eye_distance)) {
+            set_current_car_eye_distance(eye_distance);
+        }
+    }
+
     static void update_projections(uintptr_t p)
     {
         const auto* render_fov_ptr = reinterpret_cast<const float*>(p + 0x70 + 0x2c0);
@@ -304,7 +414,7 @@ namespace rbr {
             eye_distance_override = std::min(setup.eye_distance, camera_setup.eye_distance);
         } else if (g::game_mode != GameMode::MainMenu && *g::camera_type_ptr == g::current_camera_id) {
             // The car specific value belongs to the camera it was loaded for, not to e.g. replay cameras
-            eye_distance_override = g::cfg.car_eye_distance;
+            eye_distance_override = effective_car_eye_distance();
         }
 
         // Rebuilt every frame so that all adjustments apply immediately
@@ -373,12 +483,14 @@ namespace rbr {
         if (g::previous_game_mode != g::game_mode && g::game_mode == GameMode::PreStage) {
             g::cfg.horizon_adjustment = std::nullopt;
             g::cfg.car_eye_distance = std::nullopt;
+            camera_fov_baseline.clear();
         }
 
         if (g::current_stage_id != *g::stage_id_ptr) {
             g::current_stage_id = *g::stage_id_ptr;
             g::cfg.horizon_adjustment = std::nullopt;
             g::cfg.car_eye_distance = std::nullopt;
+            camera_fov_baseline.clear();
         }
 
         auto should_draw = *reinterpret_cast<uint32_t*>(ptr + 0x720) == 0;
@@ -389,7 +501,12 @@ namespace rbr {
                     g::cfg.horizon_adjustment = Config::load_horizon_adjustment(*g::car_id_ptr, camera_id);
                     g::cfg.car_eye_distance = Config::load_car_eye_distance(*g::car_id_ptr, camera_id);
                     g::current_camera_id = camera_id;
+                    if (const auto* fov = get_editable_camera_fov_ptr(camera_id); fov && !camera_fov_baseline.contains(camera_id)) {
+                        camera_fov_baseline[camera_id] = *fov;
+                        match_saved_camera_fov();
+                    }
                 }
+                store_edited_camera_fov();
             }
 
             update_projections(ptr);
@@ -422,7 +539,12 @@ namespace rbr {
             return false;
         }
 
-        return Config::update_car_eye_distance(*g::car_id_ptr, *g::camera_type_ptr, g::cfg.car_eye_distance);
+        if (!Config::update_car_eye_distance(*g::car_id_ptr, *g::camera_type_ptr, g::cfg.car_eye_distance)) {
+            return false;
+        }
+
+        match_saved_camera_fov();
+        return true;
     }
 
     // RBR 3D scene draw function is rerouted here

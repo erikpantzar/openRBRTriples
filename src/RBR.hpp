@@ -37,6 +37,9 @@ namespace rbr {
     bool update_current_horizon_adjustment();
     bool current_camera_has_car_settings();
     bool update_current_car_eye_distance();
+    double current_eye_distance();
+    double current_eye_distance_as_game_fov();
+    void set_current_car_eye_distance(std::optional<double> eye_distance);
 
     // Hookable functions
     void __fastcall render(void* p);

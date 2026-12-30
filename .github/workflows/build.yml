@@ -36,4 +36,6 @@ jobs:
           sed "s/@SHA@/$GITHUB_SHA/" packaging/README.txt | sed 's/$/\r/' > "$docs/README.txt"
           zip="openRBRTriples-${GITHUB_REF_NAME#v}.zip"
           (cd pkg && zip -r "../$zip" Plugins)
-          gh release create "$GITHUB_REF_NAME" "$zip" --prerelease --title "openRBRTriples 1.0.2 with per-car and camera FOV (unofficial)" --notes-file packaging/RELEASE_NOTES.md
+          # The release may already exist if the tag was made from the release page
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "openRBRTriples 1.0.2 with per-car and camera FOV (unofficial)" --notes-file packaging/RELEASE_NOTES.md
+          gh release upload "$GITHUB_REF_NAME" "$zip"

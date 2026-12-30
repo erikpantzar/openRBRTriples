@@ -12,3 +12,28 @@ jobs:
         with:
           name: openRBRTriples
           path: out/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openRBRTriples
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docs=pkg/Plugins/openRBRTriples-per-car
+          mkdir -p "$docs"
+          cp out/Plugins/openRBRTriples.dll pkg/Plugins/openRBRTriples.dll
+          cp LICENSE "$docs/LICENSE.txt"
+          cp packaging/THIRD-PARTY-LICENSES.txt "$docs/"
+          sed "s/@SHA@/$GITHUB_SHA/" packaging/README.txt | sed 's/$/\r/' > "$docs/README.txt"
+          zip="openRBRTriples-${GITHUB_REF_NAME#v}.zip"
+          (cd pkg && zip -r "../$zip" Plugins)
+          gh release create "$GITHUB_REF_NAME" "$zip" --prerelease --title "openRBRTriples 1.0.2 with per-car and camera FOV (unofficial)" --notes-file packaging/RELEASE_NOTES.md

@@ -98,8 +98,6 @@ struct Config {
     bool aa_center_screen_only = true;
     bool side_monitors_half_hz = false;
     std::optional<float> horizon_adjustment = std::nullopt;
-    // Eye distance of the current car and camera. If unset, the one in screen_setup is used.
-    std::optional<double> car_eye_distance = std::nullopt;
     bool multiview_rendering = true;
     ScreenSetup screen_setup;
     bool needs_legacy_conversion = false;

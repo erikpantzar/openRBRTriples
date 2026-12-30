@@ -35,11 +35,20 @@ namespace rbr {
     uint32_t get_current_stage_id();
 
     bool update_current_horizon_adjustment();
-    bool current_camera_has_car_settings();
-    bool update_current_car_eye_distance();
-    double current_eye_distance();
-    double current_eye_distance_as_game_fov();
-    void set_current_car_eye_distance(std::optional<double> eye_distance);
+
+    // Eye distance of the current car and camera. The FoV is the same value as in the camera editor of Pacenote.
+    struct EyeDistanceInfo {
+        double eye_distance;
+        double fov_rad;
+        bool is_editable;
+        bool is_default;
+        bool is_changed;
+    };
+    EyeDistanceInfo get_eye_distance_info();
+    void set_car_eye_distance(std::optional<double> eye_distance);
+    void set_car_fov(double fov_rad);
+    bool has_unsaved_eye_distances();
+    bool save_eye_distances();
 
     // Hookable functions
     void __fastcall render(void* p);

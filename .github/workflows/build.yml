@@ -1,5 +1,8 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,8 +16,9 @@ jobs:
           name: openRBRTriples
           path: out/
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  # Prepares a draft release for the version in packaging/VERSION. Publishing it is done by hand.
+  draft-release:
+    if: github.ref == 'refs/heads/camera-fov-eye-distance'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -34,8 +38,14 @@ jobs:
           cp LICENSE "$docs/LICENSE.txt"
           cp packaging/THIRD-PARTY-LICENSES.txt "$docs/"
           sed "s/@SHA@/$GITHUB_SHA/" packaging/README.txt | sed 's/$/\r/' > "$docs/README.txt"
-          zip="openRBRTriples-${GITHUB_REF_NAME#v}.zip"
+          version=$(cat packaging/VERSION)
+          tag="v$version"
+          zip="openRBRTriples-$version.zip"
           (cd pkg && zip -r "../$zip" Plugins)
-          # The release may already exist if the tag was made from the release page
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "openRBRTriples 1.0.2 with per-car and camera FOV (unofficial)" --notes-file packaging/RELEASE_NOTES.md
-          gh release upload "$GITHUB_REF_NAME" "$zip"
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "$tag is already published"
+            exit 0
+          fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "openRBRTriples 1.0.2 with per-car and camera FOV (unofficial)" --notes-file packaging/RELEASE_NOTES.md
+          gh release edit "$tag" --draft --target "$GITHUB_SHA" --notes-file packaging/RELEASE_NOTES.md
+          gh release upload "$tag" "$zip" --clobber

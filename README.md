@@ -20,6 +20,10 @@ menu. It is saved as `openRBRTriples_eyeDistance` in the `_personal.ini` file of
 the car, and overrides the `eye_distance` above. Cars without a value of their
 own use the default.
 
+The FoV of the bumper, bonnet and internal cameras in Pacenote's camera editor is
+the same setting in another form. The two follow each other, and saving either one
+saves both.
+
 Most of these can be adjusted live from the in-game menu (F6).
 
 ## License

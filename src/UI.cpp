@@ -8,8 +8,13 @@
 
 #include "Globals.hpp"
 
+#include <cmath>
 #include <format>
-#include <numeric>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 extern void toggle_side_monitor_setting(bool forward);
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -19,13 +24,24 @@ namespace ui {
 
     static IDirect3DDevice9* dev;
     static uint8_t show_on_camera = 0;
-    static int32_t selected_row = 1;
-    static int32_t row_count = 0;
+    static size_t selected_row = 0;
     static float x_pos = 0;
     static bool has_frame = false;
     static ImFontConfig font_cfg;
     static bool horizon_adjustment_changed;
-    static bool car_eye_distance_changed;
+    static bool save_failed;
+    static ULONGLONG saved_at;
+
+    struct Row {
+        const char* section;
+        std::string label;
+        std::string value;
+        const char* help;
+        bool enabled = true;
+        // The direction is -1 or 1, and it is multiplied by 10 when Shift is held
+        std::function<void(double)> adjust = {};
+        std::function<void()> select = {};
+    };
 
     void init(HWND wnd, IDirect3DDevice9* device, int width, int height)
     {
@@ -43,20 +59,161 @@ namespace ui {
         io.Fonts->AddFontFromMemoryTTF(font, font_size, 18.0, &font_cfg);
     }
 
-    static void update_config_files()
+    static bool has_unsaved_changes()
     {
-        if (g::cfg.write("Plugins\\openRBRTriples.toml")) {
-            g::saved_cfg = g::cfg;
-        }
-        if (!rbr::update_current_horizon_adjustment()) {
-            dbg("Unable to update current horizon adjustment");
-        }
-        horizon_adjustment_changed = false;
-        if (car_eye_distance_changed) {
-            if (rbr::update_current_car_eye_distance()) {
-                car_eye_distance_changed = false;
+        return !(g::cfg == g::saved_cfg) || horizon_adjustment_changed || rbr::has_unsaved_eye_distances();
+    }
+
+    static void save()
+    {
+        save_failed = false;
+        if (!(g::cfg == g::saved_cfg)) {
+            if (g::cfg.write("Plugins\\openRBRTriples.toml")) {
+                g::saved_cfg = g::cfg;
             } else {
-                dbg("Unable to update current car eye distance");
+                save_failed = true;
+            }
+        }
+        if (horizon_adjustment_changed) {
+            if (rbr::update_current_horizon_adjustment()) {
+                horizon_adjustment_changed = false;
+            } else {
+                dbg("Unable to update current horizon adjustment");
+                save_failed = true;
+            }
+        }
+        if (!rbr::save_eye_distances()) {
+            save_failed = true;
+        }
+        saved_at = GetTickCount64();
+    }
+
+    static const char* save_status()
+    {
+        if (save_failed) {
+            return "Could not save";
+        }
+        if (has_unsaved_changes()) {
+            return "Unsaved changes";
+        }
+        return (saved_at != 0 && GetTickCount64() - saved_at < 2000) ? "Saved" : "No changes";
+    }
+
+    static std::vector<Row> get_rows()
+    {
+        constexpr auto THIS_CAR = "THIS CAR AND CAMERA";
+        constexpr auto ALL_CARS = "ALL CARS";
+        constexpr auto SIDE_SCREENS = "SIDE SCREENS";
+
+        std::vector<Row> rows;
+
+        const auto eye = rbr::get_eye_distance_info();
+        const auto reset_eye_distance = [] { rbr::set_car_eye_distance(std::nullopt); };
+        rows.push_back({
+            .section = THIS_CAR,
+            .label = "Eye distance",
+            .value = std::format("{}{:.0f} mm", eye.is_default ? "(default)  " : "", eye.eye_distance),
+            .help = "Shorter gives a wider view. Changes the camera FoV as well. Enter: use the default.",
+            .enabled = eye.is_editable,
+            .adjust = [](double d) { rbr::set_car_eye_distance(std::round(rbr::get_eye_distance_info().eye_distance) + d); },
+            .select = reset_eye_distance,
+        });
+        rows.push_back({
+            .section = THIS_CAR,
+            .label = "Camera FoV",
+            .value = std::format("{:.3f}  ({:.1f} deg)", eye.fov_rad, glm::degrees(eye.fov_rad)),
+            .help = "The same number as FOV in Pacenote's camera editor. Changes the eye distance as well. Enter: use the default.",
+            .enabled = eye.is_editable,
+            .adjust = [](double d) { rbr::set_car_fov(std::round(rbr::get_eye_distance_info().fov_rad * 1000.0) / 1000.0 + d * 0.001); },
+            .select = reset_eye_distance,
+        });
+        rows.push_back({
+            .section = THIS_CAR,
+            .label = "Horizon",
+            .value = std::format("{:.3f}", g::cfg.horizon_adjustment.value_or(0.0f)),
+            .help = "Moves the horizon up or down on all screens. Enter: reset to 0.",
+            .adjust = [](double d) {
+                g::cfg.horizon_adjustment = g::cfg.horizon_adjustment.value_or(0.0f) + static_cast<float>(d * 0.001);
+                horizon_adjustment_changed = true; },
+            .select = [] {
+                g::cfg.horizon_adjustment = 0.0f;
+                horizon_adjustment_changed = true; },
+        });
+
+        rows.push_back({
+            .section = ALL_CARS,
+            .label = "Default eye distance",
+            .value = std::format("{:.0f} mm", g::cfg.screen_setup.eye_distance),
+            .help = "From your eyes to the center screen. Used by cars without a value of their own.",
+            .adjust = [](double d) {
+                g::cfg.screen_setup.eye_distance += d;
+                g::cfg.screen_setup = g::cfg.screen_setup.clamped(); },
+        });
+        rows.push_back({
+            .section = ALL_CARS,
+            .label = "Monitor width",
+            .value = std::format("{:.0f} mm", g::cfg.screen_setup.monitor_width),
+            .help = "Width of the picture on one monitor, without the bezels.",
+            .adjust = [](double d) {
+                g::cfg.screen_setup.monitor_width += d;
+                g::cfg.screen_setup = g::cfg.screen_setup.clamped(); },
+        });
+        rows.push_back({
+            .section = ALL_CARS,
+            .label = "Side monitor angle",
+            .value = std::format("{:.1f} deg", g::cfg.screen_setup.side_angle),
+            .help = "How far the side monitors are turned towards you. 0 is flat.",
+            .adjust = [](double d) {
+                g::cfg.screen_setup.side_angle += d * 0.5;
+                g::cfg.screen_setup = g::cfg.screen_setup.clamped(); },
+        });
+
+        const auto add_screen_row = [&](RenderTarget tgt, const char* label, const char* unit, double CameraConfig::* member, double step, const char* help) {
+            const auto& cam = g::cfg.cameras[tgt];
+            rows.push_back({
+                .section = SIDE_SCREENS,
+                .label = label,
+                .value = cam ? std::format("{:.1f} {}", (*cam).*member, unit) : std::string("no screen"),
+                .help = help,
+                .enabled = cam.has_value(),
+                .adjust = [=](double d) { (*g::cfg.cameras[tgt]).*member += d * step; },
+                .select = [=] { (*g::cfg.cameras[tgt]).*member = 0.0; },
+            });
+        };
+        constexpr auto BEZEL_HELP = "Moves the picture to make up for the bezels. Enter: reset to 0.";
+        constexpr auto ANGLE_HELP = "Fine tuning on top of the side monitor angle. Enter: reset to 0.";
+        add_screen_row(Left, "Left bezel, horizontal", "mm", &CameraConfig::bezel_x, 0.5, BEZEL_HELP);
+        add_screen_row(Left, "Left bezel, vertical", "mm", &CameraConfig::bezel_y, 0.5, BEZEL_HELP);
+        add_screen_row(Left, "Left angle adjustment", "deg", &CameraConfig::angle_adjustment, 0.1, ANGLE_HELP);
+        add_screen_row(Right, "Right bezel, horizontal", "mm", &CameraConfig::bezel_x, 0.5, BEZEL_HELP);
+        add_screen_row(Right, "Right bezel, vertical", "mm", &CameraConfig::bezel_y, 0.5, BEZEL_HELP);
+        add_screen_row(Right, "Right angle adjustment", "deg", &CameraConfig::angle_adjustment, 0.1, ANGLE_HELP);
+        rows.push_back({
+            .section = SIDE_SCREENS,
+            .label = "Half FPS on side screens",
+            .value = g::cfg.side_monitors_half_hz ? "On" : "Off",
+            .help = "Better performance, but less smooth side screens. No effect with multiview rendering.",
+            .adjust = [](double d) { toggle_side_monitor_setting(d > 0.0); },
+            .select = [] { toggle_side_monitor_setting(true); },
+        });
+
+        rows.push_back({
+            .section = "",
+            .label = "Save",
+            .value = save_status(),
+            .help = "Enter: save everything. Eye distance, FoV and horizon are saved for the car.",
+            .enabled = has_unsaved_changes(),
+            .select = save,
+        });
+        return rows;
+    }
+
+    static void move_selection(const std::vector<Row>& rows, bool down)
+    {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            selected_row = (selected_row + (down ? 1 : rows.size() - 1)) % rows.size();
+            if (rows[selected_row].enabled) {
+                return;
             }
         }
     }
@@ -77,98 +234,115 @@ namespace ui {
         }
 
         if (show_on_camera > 0 && rbr::get_game_mode() != rbr::GameMode::MainMenu) {
+            const auto rows = get_rows();
             if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
-                if (selected_row == 0) {
-                    selected_row = row_count - 1;
-                } else {
-                    selected_row--;
-                }
+                move_selection(rows, false);
             }
-
             if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-                if (selected_row == row_count - 1) {
-                    selected_row = 0;
-                } else {
-                    selected_row++;
-                }
+                move_selection(rows, true);
             }
 
-            const auto adjust_bezel = [](RenderTarget tgt, bool horizontal, bool forward) {
-                auto& cam = g::cfg.cameras[tgt];
-                if (!cam.has_value()) {
-                    return;
-                }
-
-                auto& bezel = horizontal ? cam->bezel_x : cam->bezel_y;
-                bezel += forward ? 0.5 : -0.5;
-            };
-
-            const auto adjust_angle = [](RenderTarget tgt, bool forward) {
-                auto& cam = g::cfg.cameras[tgt];
-                if (!cam.has_value()) {
-                    return;
-                }
-
-                cam->angle_adjustment += forward ? 0.1 : -0.1;
-            };
-
-            const bool left_pressed = ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-            const bool right_pressed = ImGui::IsKeyPressed(ImGuiKey_RightArrow);
-            if (left_pressed || right_pressed) {
-                const bool forward = right_pressed;
-                switch (selected_row) {
-                    case 0: adjust_bezel(Left, true, forward); break;
-                    case 1: adjust_bezel(Left, false, forward); break;
-                    case 2: adjust_bezel(Right, true, forward); break;
-                    case 3: adjust_bezel(Right, false, forward); break;
-                    case 4: adjust_angle(Left, forward); break;
-                    case 5: adjust_angle(Right, forward); break;
-                    case 6:
-                        if (rbr::current_camera_has_car_settings()) {
-                            // Start from the default if the car does not have its own value yet
-                            rbr::set_current_car_eye_distance(std::max(1.0, rbr::current_eye_distance() + (forward ? 1.0 : -1.0)));
-                            car_eye_distance_changed = true;
-                        }
-                        break;
-                    case 7:
-                        g::cfg.screen_setup.eye_distance += forward ? 1.0 : -1.0;
-                        g::cfg.screen_setup = g::cfg.screen_setup.clamped();
-                        break;
-                    case 8:
-                        g::cfg.screen_setup.monitor_width += forward ? 1.0 : -1.0;
-                        g::cfg.screen_setup = g::cfg.screen_setup.clamped();
-                        break;
-                    case 9:
-                        g::cfg.screen_setup.side_angle += forward ? 0.5 : -0.5;
-                        g::cfg.screen_setup = g::cfg.screen_setup.clamped();
-                        break;
-                    case 10:
-                        // Horizon adjustment is per-car, start from 0 if unset
-                        g::cfg.horizon_adjustment = g::cfg.horizon_adjustment.value_or(0.0f) + (forward ? 0.001f : -0.001f);
-                        horizon_adjustment_changed = true;
-                        break;
-                    case 11:
-                        toggle_side_monitor_setting(forward);
-                        break;
-                    case 12:
-                        if (forward) {
-                            update_config_files();
-                        }
-                        break;
-                    default:
-                        break;
-                }
+            const auto& row = rows[selected_row];
+            if (!row.enabled) {
+                return;
             }
 
-            if (ImGui::IsKeyPressed(ImGuiKey_Enter) && selected_row == 6 && g::cfg.car_eye_distance) {
-                rbr::set_current_car_eye_distance(std::nullopt);
-                car_eye_distance_changed = true;
+            const auto step = ImGui::GetIO().KeyShift ? 10.0 : 1.0;
+            if (row.adjust && ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+                row.adjust(-step);
             }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_Enter) && selected_row == 12) {
-                update_config_files();
+            if (row.adjust && ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+                row.adjust(step);
+            }
+            if (row.select && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+                row.select();
             }
         }
+    }
+
+    static void draw_menu()
+    {
+        constexpr auto WIDTH = 600.0f;
+        constexpr auto PADDING = 20.0f;
+        constexpr auto ROW_HEIGHT = 32.0f;
+        constexpr auto SECTION_HEIGHT = 40.0f;
+        constexpr auto FOOTER_HEIGHT = 94.0f;
+        constexpr auto SMALL_FONT = 15.0f;
+        constexpr auto TEXT = IM_COL32(240, 240, 240, 255);
+        constexpr auto DIMMED = IM_COL32(150, 150, 155, 255);
+        constexpr auto DISABLED = IM_COL32(95, 95, 100, 255);
+        constexpr auto CHANGED = IM_COL32(255, 200, 90, 255);
+        constexpr auto SELECTED = IM_COL32(178, 43, 43, 255);
+        constexpr auto LINE = IM_COL32(255, 255, 255, 35);
+
+        const auto rows = get_rows();
+
+        float height = PADDING + FOOTER_HEIGHT;
+        const char* section = "";
+        for (const auto& row : rows) {
+            height += ROW_HEIGHT + (std::string_view(row.section) != section ? (*row.section ? SECTION_HEIGHT : 12.0f) : 0.0f);
+            section = row.section;
+        }
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, { 0.05f, 0.05f, 0.06f, 0.93f });
+        ImGui::SetNextWindowPos({ x_pos, 0 });
+        ImGui::SetNextWindowSize({ WIDTH, height });
+        ImGui::Begin("Window", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav);
+
+        auto* list = ImGui::GetWindowDrawList();
+        auto* font = ImGui::GetFont();
+        const auto font_size = ImGui::GetFontSize();
+        const auto text_width = [&](const std::string& text) { return font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.c_str()).x; };
+
+        float y = 8.0f;
+        section = "";
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            if (std::string_view(row.section) != section) {
+                section = row.section;
+                if (*section) {
+                    list->AddText(font, SMALL_FONT, { x_pos + PADDING, y + 17.0f }, DIMMED, section);
+                    y += SECTION_HEIGHT;
+                } else {
+                    y += 6.0f;
+                    list->AddLine({ x_pos + PADDING, y }, { x_pos + WIDTH - PADDING, y }, LINE);
+                    y += 6.0f;
+                }
+            }
+
+            const bool is_selected = i == selected_row;
+            if (is_selected) {
+                list->AddRectFilled({ x_pos + 8.0f, y }, { x_pos + WIDTH - 8.0f, y + ROW_HEIGHT }, SELECTED, 4.0f);
+            }
+
+            const bool is_save = i == rows.size() - 1;
+            const auto text_y = y + (ROW_HEIGHT - font_size) / 2.0f;
+            const auto label_color = row.enabled ? TEXT : DISABLED;
+            const auto value_color = is_save && (save_failed || has_unsaved_changes()) ? CHANGED : label_color;
+            list->AddText({ x_pos + PADDING, text_y }, label_color, row.label.c_str());
+
+            // Keep room for the arrows on every row so that the values stay aligned
+            const auto value_right = x_pos + WIDTH - PADDING - 16.0f;
+            const auto value_left = value_right - text_width(row.value);
+            list->AddText({ value_left, text_y }, value_color, row.value.c_str());
+            if (is_selected && row.enabled && row.adjust) {
+                const auto mid = y + ROW_HEIGHT / 2.0f;
+                list->AddTriangleFilled({ value_left - 18.0f, mid }, { value_left - 10.0f, mid - 5.0f }, { value_left - 10.0f, mid + 5.0f }, TEXT);
+                list->AddTriangleFilled({ value_right + 18.0f, mid }, { value_right + 10.0f, mid + 5.0f }, { value_right + 10.0f, mid - 5.0f }, TEXT);
+            }
+            y += ROW_HEIGHT;
+        }
+
+        y += 10.0f;
+        list->AddLine({ x_pos + PADDING, y }, { x_pos + WIDTH - PADDING, y }, LINE);
+        list->AddText(font, SMALL_FONT, { x_pos + PADDING, y + 12.0f }, TEXT, rows[selected_row].help, nullptr, WIDTH - PADDING * 2.0f);
+        list->AddText(font, SMALL_FONT, { x_pos + PADDING, y + 56.0f }, DIMMED, "Arrows: select and change     Shift: bigger steps     F6: next screen or close");
+
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
     }
 
     void draw()
@@ -178,76 +352,9 @@ namespace ui {
         ImGui::NewFrame();
         has_frame = true;
 
-        if (show_on_camera == 0) {
-            ImGui::EndFrame();
-            return;
+        if (show_on_camera > 0) {
+            draw_menu();
         }
-
-        constexpr auto item_height = 23.0f;
-
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVarY(ImGuiStyleVar_WindowPadding, ImGui::GetStyle().WindowPadding.x * 2.0f);
-        ImGui::SetNextWindowPos({ x_pos, 0 });
-        ImGui::SetNextWindowSize({ 600, row_count * 40.0f + 17.0f });
-        ImGui::Begin("Window", nullptr, ImGuiWindowFlags_NoDecoration);
-
-        constexpr ImVec4 s = { 0.70f, 0.168f, 0.168f, 1.0f };
-        ImGui::SetNavCursorVisible(false);
-        ImGui::PushStyleColor(ImGuiCol_Header, s);
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, { 0, 0, 0, 0 });
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, { 0, 0, 0, 0 });
-        ImGui::PushStyleColor(ImGuiCol_NavHighlight, { 0, 0, 0, 0 });
-        ImGui::PushStyleColor(ImGuiCol_NavCursor, { 0, 0, 0, 0 });
-
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, item_height));
-
-        row_count = 0;
-        {
-            const bool disable = !g::cfg.cameras[Left].has_value();
-            const ImGuiSelectableFlags flags = disable ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None;
-            ImGui::Selectable(std::format("Left bezel horizontal {:.1f} mm", disable ? 0.0 : g::cfg.cameras[Left]->bezel_x).c_str(), selected_row == row_count++, flags);
-            ImGui::Selectable(std::format("Left bezel vertical {:.1f} mm", disable ? 0.0 : g::cfg.cameras[Left]->bezel_y).c_str(), selected_row == row_count++, flags);
-        }
-        {
-            const bool disable = !g::cfg.cameras[Right].has_value();
-            const ImGuiSelectableFlags flags = disable ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None;
-            ImGui::Selectable(std::format("Right bezel horizontal {:.1f} mm", disable ? 0.0 : g::cfg.cameras[Right]->bezel_x).c_str(), selected_row == row_count++, flags);
-            ImGui::Selectable(std::format("Right bezel vertical {:.1f} mm", disable ? 0.0 : g::cfg.cameras[Right]->bezel_y).c_str(), selected_row == row_count++, flags);
-        }
-        {
-            const bool disable = !g::cfg.cameras[Left].has_value();
-            const ImGuiSelectableFlags flags = disable ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None;
-            ImGui::Selectable(std::format("Left angle adjustment {:.1f} deg", disable ? 0.0 : g::cfg.cameras[Left]->angle_adjustment).c_str(), selected_row == row_count++, flags);
-        }
-        {
-            const bool disable = !g::cfg.cameras[Right].has_value();
-            const ImGuiSelectableFlags flags = disable ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None;
-            ImGui::Selectable(std::format("Right angle adjustment {:.1f} deg", disable ? 0.0 : g::cfg.cameras[Right]->angle_adjustment).c_str(), selected_row == row_count++, flags);
-        }
-
-        {
-            const ImGuiSelectableFlags flags = rbr::current_camera_has_car_settings() ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled;
-            const auto text = g::cfg.car_eye_distance
-                ? std::format("Eye distance (car and camera specific) {:.0f} mm = camera FoV {:.1f}, Enter to reset", rbr::current_eye_distance(), rbr::current_eye_distance_as_game_fov())
-                : std::format("Eye distance (car and camera specific) default, now {:.0f} mm = camera FoV {:.1f}", rbr::current_eye_distance(), rbr::current_eye_distance_as_game_fov());
-            ImGui::Selectable(text.c_str(), selected_row == row_count++, flags);
-        }
-        ImGui::Selectable(std::format("Eye distance (default for all cars) {:.0f} mm", g::cfg.screen_setup.eye_distance).c_str(), selected_row == row_count++);
-        ImGui::Selectable(std::format("Monitor width {:.0f} mm", g::cfg.screen_setup.monitor_width).c_str(), selected_row == row_count++);
-        ImGui::Selectable(std::format("Side monitor angle {:.1f} deg", g::cfg.screen_setup.side_angle).c_str(), selected_row == row_count++);
-
-        ImGui::Selectable(std::format("Horizon adjustment (car and camera specific) {:.3f}", g::cfg.horizon_adjustment.value_or(0.0f)).c_str(), selected_row == row_count++);
-        ImGui::Selectable(std::format("Run side monitors with half FPS: {}", g::cfg.side_monitors_half_hz ? "ON" : "OFF").c_str(), selected_row == row_count++);
-
-        {
-            const bool disable = g::cfg == g::saved_cfg && !horizon_adjustment_changed && !car_eye_distance_changed;
-            const ImGuiSelectableFlags flags = disable ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None;
-            ImGui::Selectable("Save current settings", selected_row == row_count++, flags);
-        }
-
-        ImGui::PopStyleColor(5);
-        ImGui::PopStyleVar(3);
-        ImGui::End();
         ImGui::EndFrame();
     }
 

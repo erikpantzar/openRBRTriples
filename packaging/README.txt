@@ -9,13 +9,12 @@ https://github.com/erikpantzar/openRBRTriples
 What is different
   The eye distance, which sets the field of view, can be saved separately for
   each car and camera. Cars without their own value use the default.
-  The FOV in Pacenote's camera editor also works: changing it changes the eye
-  distance on all screens.
+  The FOV in Pacenote's camera editor and the F6 menu are kept in sync, and
+  both change all screens.
 
 Before you install
   You need a working openRBRTriples from the Rallysimfans (RSF) installer.
-  Version per-car.1 has been tested on one PC. The camera editor FOV in this
-  version is new, and had not been tested in the game when it was released.
+  This version has been tested on one PC only.
   It has not been checked against the rules for online rallies.
 
 Install
@@ -28,18 +27,18 @@ Install
 
 Use
   1. Drive a stage in the car, with the camera you want to set.
-  2. Press F6 and choose "Eye distance (car and camera specific)".
-  3. Press left or right to change it. A shorter distance gives a wider view.
-  4. Choose "Save current settings". Press Enter on the eye distance row
-     to go back to the default, then save again.
+  2. Press F6. Change "Eye distance" or "Camera FoV", they are two ways to set
+     the same thing. Hold Shift for bigger steps.
+  3. Choose Save. Press Enter on the row to go back to the default instead.
 
-  Or change the FOV of the bumper, bonnet or internal camera in Pacenote's
-  camera editor. Save there to keep it.
+  Or change the FOV in Pacenote's camera editor and save there. The F6 menu
+  shows the same number.
+
+  If your version of Pacenote is not the one from RSF (March 2025), the F6 menu
+  follows the camera editor, but the camera editor does not follow the F6 menu.
 
   When a car has its own eye distance, the FOV in its camera settings is
-  changed to match it. The FOV of other cars is not changed until you edit it.
-  The first time you edit the FOV of a car, the picture may jump to the FOV
-  shown in the editor.
+  changed to match it. The saved FOV of other cars is not changed.
 
 Go back to the original
   1. Close the game and delete Plugins\openRBRtriples.dll.

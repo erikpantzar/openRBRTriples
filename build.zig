@@ -47,6 +47,7 @@ pub fn build(b: *std.Build) void {
         "src/Globals.cpp",
         "src/HedgeHog.cpp",
         "src/Menu.cpp",
+        "src/Pacenote.cpp",
         "src/RBR.cpp",
         "src/RenderTarget.cpp",
         "src/UI.cpp",

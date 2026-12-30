@@ -77,6 +77,19 @@ struct ScreenSetup {
 
         return ret.clamped();
     }
+
+    // The game FoV is in degrees and always relative to 4:3, regardless of the resolution
+    static double eye_distance_from_game_fov(double monitor_width, double aspect, double game_fov_deg)
+    {
+        const double vertical_fov_rad = game_fov_deg / (4.0 / 3.0) * std::numbers::pi / 180.0;
+        return from_fov(monitor_width, aspect, vertical_fov_rad).eye_distance;
+    }
+
+    static double game_fov_from_eye_distance(double monitor_width, double aspect, double eye_distance)
+    {
+        const double vertical_fov_rad = 2.0 * std::atan(monitor_width / aspect / 2.0 / std::max(1.0, eye_distance));
+        return vertical_fov_rad * 180.0 / std::numbers::pi * (4.0 / 3.0);
+    }
 };
 
 struct Config {
@@ -433,6 +446,51 @@ struct Config {
             return std::max(1.0, field->second.as<double>());
         } catch (...) {
             return std::nullopt;
+        }
+    }
+
+    // FoV of a camera in the ini file of the car, in degrees
+    static std::optional<double> load_camera_fov(uint32_t car_id, uint32_t camera_id)
+    {
+        const auto camera_name = camera_id_to_personal_ini_camera_name(camera_id);
+        const auto ini_path = resolve_car_ini_path(car_id);
+        if (!camera_name || !ini_path) {
+            return std::nullopt;
+        }
+
+        std::error_code ec;
+        const auto path = std::filesystem::absolute(ini_path.value(), ec).string();
+        if (ec) {
+            return std::nullopt;
+        }
+
+        char value[64] = {};
+        GetPrivateProfileStringA(camera_name->c_str(), "FOV", "", value, sizeof(value), path.c_str());
+        const auto fov_rad = std::strtod(value, nullptr);
+        if (!(fov_rad > 0.0)) {
+            return std::nullopt;
+        }
+        return fov_rad * 180.0 / std::numbers::pi;
+    }
+
+    // The FoV is written to both files, as RSF copies the camera settings between them
+    static void save_camera_fov(uint32_t car_id, uint32_t camera_id, double fov_deg)
+    {
+        const auto camera_name = camera_id_to_personal_ini_camera_name(camera_id);
+        if (!camera_name) {
+            return;
+        }
+
+        const auto value = std::format("{:.6f}", fov_deg * std::numbers::pi / 180.0);
+        for (const auto& ini_path : { resolve_car_ini_path(car_id), resolve_personal_car_ini_path(car_id) }) {
+            std::error_code ec;
+            if (!ini_path || !std::filesystem::exists(ini_path.value(), ec)) {
+                continue;
+            }
+            const auto path = std::filesystem::absolute(ini_path.value(), ec).string();
+            if (ec || !WritePrivateProfileStringA(camera_name->c_str(), "FOV", value.c_str(), path.c_str())) {
+                dbg("Updating camera FoV failed");
+            }
         }
     }
 

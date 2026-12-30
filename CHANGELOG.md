@@ -1,6 +1,10 @@
 ## Unreleased
 
 - Allow setting the eye distance separately for each car and camera
+- Make the FoV in Pacenote's camera editor work. Changing it changes the eye
+  distance of the car and camera, and saving it there saves the eye distance.
+  The saved FoV of the bonnet and internal cameras is updated to match the eye
+  distance when a car is driven.
 
 ## 1.0.2
 
